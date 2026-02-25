@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenClaw Task Organizer"
+  short_description: "Capture tasks, summarize todos, and plan the day"
+  default_prompt: "Use $openclaw-task-daily-organizer to capture incoming tasks, report pending todos by priority, and generate a daily schedule from completion history."
