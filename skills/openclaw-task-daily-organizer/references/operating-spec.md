@@ -8,14 +8,19 @@ Required fields:
 - `status`: `PENDING | IN_PROGRESS | DONE | CANCELED`
 - `priority`: integer `1-5` (5 highest)
 - `createdAt`: ISO8601 datetime
+- `assignerId`: string
+- `assigneeIds`: string[] (at least 1)
+- `watcherIds`: string[] (at least 1)
 
 Optional fields:
 - `dueAt`: ISO8601 datetime or `null`
 - `completedAt`: ISO8601 datetime or `null`
 - `sourceChannel`: string (for this workflow usually `feishu`)
 - `sourceMessageId`: string
+- `sourceChatId`: string
 - `checklist`: string[]
 - `notes`: string
+- `feishuTaskRefs`: object[] (`assigneeId`, `feishuTaskId`, `url`)
 
 Derived fields:
 - `durationMinutes`: integer; compute when `completedAt` exists as `completedAt - createdAt`
@@ -24,10 +29,11 @@ Derived fields:
 ## 2. Intent Mapping
 
 - `capture`: create one or more tasks.
-- `list_pending`: fetch and rank unfinished tasks.
+- `list_pending`: fetch and rank unfinished tasks for one person or multiple selected people.
 - `adjust_priority`: update `priority` and rerank.
 - `mark_done`: set `status=DONE`, write `completedAt`, compute `durationMinutes`.
 - `generate_schedule`: allocate time blocks for today's tasks.
+- `sync_feishu_task`: create or update task entries in Feishu task system.
 
 ## 3. Ranking Rules for Pending List
 
@@ -43,6 +49,11 @@ Apply in this exact order:
 - Support multi-task messages; split by numbered list markers, semicolons, or obvious conjunction boundaries.
 - If extraction confidence is low, ask one clarification question.
 - Normalize relative time expressions into absolute datetime in `Asia/Shanghai`.
+- Parse message sender as `assignerId`.
+- Parse `@mentions` as candidate assignees.
+- Assignment rule:
+  - No mention: `assigneeIds=[assignerId]`, `watcherIds=[assignerId]`.
+  - Mentioned users exist: `assigneeIds=mentionedUsers`, `watcherIds=unique(assigner + mentionedUsers)`.
 
 ## 5. Scheduled Summary Contract
 
@@ -52,6 +63,11 @@ For `08:30` and `17:30` summary messages, output:
 - `Due today/soon` section.
 - `No deadline` section.
 - Total counts by status.
+
+Dispatch rule:
+- Send per-assignee summary (not creator-only summary).
+- If task has multiple assignees, include it in each assignee's summary.
+- Optionally post a compact team digest in the designated group chat.
 
 Message template:
 
@@ -71,6 +87,10 @@ Top 待处理:
 - On completion signal, match by `taskId` first; fallback to title fuzzy match.
 - If multiple matches exist, ask disambiguation.
 - Maintain rolling duration stats per category (if category unavailable, use global average).
+- When one assignee completes a multi-assignee task, support two modes:
+  - `individual_done`: only that assignee leg becomes done.
+  - `global_done`: entire task becomes done.
+  - Default mode: `global_done` unless explicitly configured.
 
 ## 7. Daily Schedule Generation
 
@@ -95,3 +115,31 @@ Output template:
 ...
 17:00-17:30  预留缓冲/收尾
 ```
+
+## 8. Feishu Task Sync Contract
+
+Sync triggers:
+- Task created.
+- Assignees changed.
+- Due date changed.
+- Task marked done/canceled.
+
+Identity mapping:
+- Use stable Feishu user id mapping (prefer `open_id`) for assignee and watcher assignment.
+- Resolve user id failures explicitly and keep local task pending-sync.
+
+Upsert semantics:
+- Idempotency key: `sourceMessageId + normalizedTitle + assigneeId`.
+- One Feishu task per assignee per logical task.
+- Keep `feishuTaskRefs` updated after each successful sync.
+
+Field mapping:
+- Task title -> Feishu task title.
+- Notes/checklist -> Feishu task description.
+- Due date -> Feishu due date.
+- Assignee -> Feishu responsible user.
+- Watchers -> Feishu followers/subscribers.
+
+Failure handling:
+- On Feishu API error, mark sync state as retryable and include error code/message.
+- Retry with backoff; stop after max attempts and surface to operator.
